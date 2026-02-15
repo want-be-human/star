@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interstellar Particle System</title>
+    <link rel="stylesheet" href="style.css">
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+    <!-- Hidden video element for webcam processing -->
+    <video class="input_video"></video>
+
+    <!-- Canvas container -->
+    <div id="canvas-container"></div>
+
+    <!-- UI Overlay -->
+    <div id="ui-overlay">
+        <div class="status">
+            <span id="hand-status">等待摄像头...</span>
+        </div>
+        <button id="fullscreen-btn">全屏体验</button>
+    </div>
+
+    <!-- Shaders -->
+    <script type="x-shader/x-vertex" id="vertexshader">
+        attribute float size;
+        attribute vec3 customColor;
+        attribute float orbitSpeed;
+        attribute float orbitRadius;
+        attribute float randomOffset;
+        
+        varying vec3 vColor;
+        varying float vAlpha;
+
+        uniform float time;
+        uniform float chaosLevel; // 0.0 to 1.0 (1.0 = full chaos)
+        uniform float scaleFactor; // current scale/zoom level
+
+        // Pseudorandom function
+        float random(vec2 st) {
+            return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123);
+        }
+
+        // Noise function for organic movement
+        float noise(float t) {
+            return sin(t) * 0.5 + 0.5;
+        }
+
+        void main() {
+            // --- Dynamic Color Based on Scale ---
+            // scaleFactor range: ~0.4 (small/far) to ~6.0 (large/close)
+            // Small: warm golden/amber glow (like a distant star)
+            // Large: neutral grey/beige/sand (like close-up dust)
+            
+            float colorMix = smoothstep(0.4, 3.0, scaleFactor); // 0=small, 1=large
+            
+            // Pale, washed-out tint for small/far state (lighter/paler)
+            vec3 warmTint = vec3(0.7, 0.55, 0.35); // Pale muted warm
+            // Neutral/cool tint for large/close state  
+            vec3 coolTint = vec3(0.85, 0.82, 0.78); // Desaturated beige/grey
+            
+            // Blend the base color with warm/cool tints
+            vec3 tintedColor = mix(
+                customColor * warmTint * 1.2, // Small: pale, desaturated, lighter
+                customColor * coolTint,         // Large: subtle neutral multiply
+                colorMix
+            );
+            
+            vColor = tintedColor;
+
+            // Keplerian orbital motion
+            float angle = time * orbitSpeed;
+            
+            // Basic position on orbit
+            vec3 pos = position;
+            
+            // Rotate around Y axis based on speed
+            float c = cos(angle);
+            float s = sin(angle);
+            
+            vec3 orbitPos;
+            orbitPos.x = pos.x * c - pos.z * s;
+            orbitPos.y = pos.y;
+            orbitPos.z = pos.x * s + pos.z * c;
+
+            // Chaos Effect: Brownian-like motion
+            vec3 chaosPos = vec3(
+                sin(time * 20.0 + randomOffset) * randomOffset,
+                cos(time * 25.0 + randomOffset * 2.0) * randomOffset,
+                sin(time * 15.0 + randomOffset * 3.0) * randomOffset
+            );
+            
+            // Mix between orderly orbit and chaos based on chaosLevel
+            vec3 mixedPos = mix(orbitPos, orbitPos + chaosPos * 5.0, chaosLevel * chaosLevel); 
+
+            // Apply global scaling (zooming effect)
+            vec4 mvPosition = modelViewMatrix * vec4(mixedPos * scaleFactor, 1.0);
+
+            // Size attenuation
+            float currentSize = size * (1.0 + chaosLevel * 2.0);
+            gl_PointSize = currentSize * (300.0 / -mvPosition.z);
+
+            // --- Brightness Logic ---
+            // Small/far: dim, warm ember glow
+            // Large/close: bright, full illumination
+            float distFactor = smoothstep(0.3, 4.5, scaleFactor);
+            
+            // Base alpha: extremely dim when small (0.03), fully bright when large (1.0)
+            vAlpha = 0.03 + 0.97 * distFactor;
+            
+            // Add a subtle "glow pulse" when small to simulate ember-like warmth
+            if (scaleFactor < 1.5) {
+                float pulse = sin(time * 2.0 + randomOffset) * 0.03;
+                vAlpha += pulse;
+            }
+
+            // Extreme chaos brightness boost (explosion flash)
+            vAlpha += chaosLevel * 0.5;
+
+            gl_Position = projectionMatrix * mvPosition;
+        }
+    </script>
+
+    <script type="x-shader/x-fragment" id="fragmentshader">
+        uniform vec3 color;
+        uniform sampler2D pointTexture;
+        
+        varying vec3 vColor;
+        varying float vAlpha;
+
+        void main() {
+            vec2 coord = gl_PointCoord - vec2(0.5);
+            float dist = length(coord);
+            
+            if (dist > 0.5) discard;
+            
+            // Soft glow falloff
+            float strength = 1.0 - (dist * 2.0);
+            strength = pow(strength, 1.2); // Slightly softer for glow feel
+            
+            // Core glow: add a bright center to each particle
+            float coreGlow = exp(-dist * 8.0) * 0.5;
+            
+            vec3 finalColor = color * vColor + vec3(coreGlow) * vColor;
+            
+            gl_FragColor = vec4(finalColor, vAlpha * strength);
+        }
+    </script>
+
+    <script src="script.js"></script>
+</body>
+</html>
